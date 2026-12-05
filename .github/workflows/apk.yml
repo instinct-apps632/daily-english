@@ -21,6 +21,8 @@ jobs:
           cp index.html 2-cloud-v17.css 1-cloud-v20.js 3-privacy.html 5-manifest.webmanifest *.png *.woff2 /tmp/proj/www/
           cp native/native.js native/native.css /tmp/proj/www/
           python3 native/patch_web.py /tmp/proj/www
+      - name: Install ImageMagick
+        run: sudo apt-get update && sudo apt-get install -y imagemagick fonts-dejavu-core
       - name: Create Android project
         working-directory: /tmp/proj
         run: |
