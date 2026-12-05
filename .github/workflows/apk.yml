@@ -1,0 +1,44 @@
+name: Build Android APK
+on:
+  workflow_dispatch:
+permissions:
+  contents: write
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 21
+      - name: Prepare web files
+        run: |
+          mkdir -p /tmp/proj/www
+          cp index.html 2-cloud-v17.css 1-cloud-v20.js 3-privacy.html 5-manifest.webmanifest *.png *.woff2 /tmp/proj/www/
+      - name: Create Android project
+        working-directory: /tmp/proj
+        run: |
+          npm init -y
+          npm i @capacitor/core@7 @capacitor/cli@7 @capacitor/android@7
+          npx cap init "אנגלית יומי" com.instinctapps.dailyenglish --web-dir www
+          npx cap add android
+          npx cap sync android
+      - name: Build debug APK
+        working-directory: /tmp/proj/android
+        run: ./gradlew assembleDebug --no-daemon
+      - name: Collect APK
+        run: cp /tmp/proj/android/app/build/outputs/apk/debug/app-debug.apk daily-english.apk
+      - uses: actions/upload-artifact@v4
+        with:
+          name: daily-english-apk
+          path: daily-english.apk
+      - name: Publish release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release delete apk-latest --yes --cleanup-tag || true
+          gh release create apk-latest daily-english.apk --title "Android APK (test build)" --notes "Debug-signed test build for sideloading."
