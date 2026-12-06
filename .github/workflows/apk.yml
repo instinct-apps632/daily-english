@@ -4,7 +4,52 @@ on:
 permissions:
   contents: write
 jobs:
+  audio:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [0, 1, 2, 3, 4, 5, 6, 7]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Cache Kokoro model
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/de-tts
+          key: kokoro-model-v1
+      - name: Download Kokoro model
+        run: |
+          mkdir -p ~/.cache/de-tts
+          cd ~/.cache/de-tts
+          [ -f kokoro-v1.0.onnx ] || curl -sL -o kokoro-v1.0.onnx https://github.com/thewh1teagle/kokoro-onnx/releases/download/model-files-v1.0/kokoro-v1.0.onnx
+          [ -f voices-v1.0.bin ] || curl -sL -o voices-v1.0.bin https://github.com/thewh1teagle/kokoro-onnx/releases/download/model-files-v1.0/voices-v1.0.bin
+          ls -la
+      - name: Install TTS tools
+        run: pip install --quiet kokoro-onnx soundfile
+      - name: Extract speakable texts
+        run: |
+          python3 native/extract_texts.py 1-cloud-v20.js /tmp/audio_texts.json
+          echo "texthash=$(python3 -c "import json;print(json.load(open('/tmp/audio_texts.json'))['hash'])")" >> $GITHUB_ENV
+      - name: Cache generated audio shard
+        id: ac
+        uses: actions/cache@v4
+        with:
+          path: /tmp/audio-out
+          key: audio-${{ env.texthash }}-${{ matrix.shard }}
+      - name: Generate audio (Kokoro neural TTS)
+        if: steps.ac.outputs.cache-hit != 'true'
+        run: |
+          python3 native/gen_audio.py --texts /tmp/audio_texts.json \
+            --shard ${{ matrix.shard }} --shards 8 --out /tmp/audio-out \
+            --model ~/.cache/de-tts/kokoro-v1.0.onnx --voices ~/.cache/de-tts/voices-v1.0.bin \
+            --voice af_heart
+          ls /tmp/audio-out | wc -l
+          du -sh /tmp/audio-out
   build:
+    needs: audio
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -15,19 +60,88 @@ jobs:
         with:
           distribution: temurin
           java-version: 21
+      - name: Extract speakable texts (for cache key)
+        run: |
+          python3 native/extract_texts.py 1-cloud-v20.js /tmp/audio_texts.json
+          echo "texthash=$(python3 -c "import json;print(json.load(open('/tmp/audio_texts.json'))['hash'])")" >> $GITHUB_ENV
+      - name: Restore audio shard 0
+        uses: actions/cache/restore@v4
+        with:
+          path: /tmp/ao-0
+          key: audio-${{ env.texthash }}-0
+      - name: Restore audio shard 1
+        uses: actions/cache/restore@v4
+        with:
+          path: /tmp/ao-1
+          key: audio-${{ env.texthash }}-1
+      - name: Restore audio shard 2
+        uses: actions/cache/restore@v4
+        with:
+          path: /tmp/ao-2
+          key: audio-${{ env.texthash }}-2
+      - name: Restore audio shard 3
+        uses: actions/cache/restore@v4
+        with:
+          path: /tmp/ao-3
+          key: audio-${{ env.texthash }}-3
+      - name: Restore audio shard 4
+        uses: actions/cache/restore@v4
+        with:
+          path: /tmp/ao-4
+          key: audio-${{ env.texthash }}-4
+      - name: Restore audio shard 5
+        uses: actions/cache/restore@v4
+        with:
+          path: /tmp/ao-5
+          key: audio-${{ env.texthash }}-5
+      - name: Restore audio shard 6
+        uses: actions/cache/restore@v4
+        with:
+          path: /tmp/ao-6
+          key: audio-${{ env.texthash }}-6
+      - name: Restore audio shard 7
+        uses: actions/cache/restore@v4
+        with:
+          path: /tmp/ao-7
+          key: audio-${{ env.texthash }}-7
       - name: Prepare web files
         run: |
-          mkdir -p /tmp/proj/www
+          mkdir -p /tmp/proj/www/audio
           cp index.html 2-cloud-v17.css 1-cloud-v20.js 3-privacy.html 5-manifest.webmanifest *.png *.woff2 /tmp/proj/www/
           cp native/native.js native/native.css /tmp/proj/www/
-          python3 native/patch_web.py /tmp/proj/www
+          found=0
+          for i in 0 1 2 3 4 5 6 7; do
+            if [ -d /tmp/ao-$i ]; then
+              cp /tmp/ao-$i/*.ogg /tmp/proj/www/audio/ 2>/dev/null || true
+              found=$((found+1))
+            fi
+          done
+          echo "shards found: $found"
+          ls /tmp/proj/www/audio/*.ogg | wc -l
+          python3 - <<'PY'
+          import json, glob, os
+          merged = {}
+          for f in sorted(glob.glob('/tmp/ao-*/index-*.json')):
+              merged.update(json.load(open(f, encoding='utf-8')))
+          os.makedirs('/tmp/proj/www/audio', exist_ok=True)
+          json.dump(merged, open('/tmp/proj/www/audio/index.json', 'w', encoding='utf-8'), ensure_ascii=False)
+          print('index entries:', len(merged))
+          PY
+      - name: Bundle entry-screen auth
+        working-directory: /tmp/proj
+        run: |
+          npm init -y
+          npm i firebase@11 esbuild@0.24
+          npx esbuild "$GITHUB_WORKSPACE/native/auth-src.js" --bundle --minify --format=iife --outfile=www/auth-web.js
+          ls -la www/auth-web.js
+      - name: Patch web files
+        run: python3 native/patch_web.py /tmp/proj/www
       - name: Install ImageMagick
         run: sudo apt-get update && sudo apt-get install -y imagemagick fonts-dejavu-core
       - name: Create Android project
         working-directory: /tmp/proj
         run: |
-          npm init -y
-          npm i @capacitor/core@7 @capacitor/cli@7 @capacitor/android@7 @capacitor/app@7 @capacitor/local-notifications@7 @capacitor/status-bar@7 @capacitor-firebase/authentication@7 firebase@11
+          npm i @capacitor/core@7 @capacitor/cli@7 @capacitor/android@7 @capacitor/app@7 @capacitor/local-notifications@7 @capacitor/status-bar@7 @capacitor-firebase/authentication@7 @capacitor-community/text-to-speech@^7 @capacitor-community/speech-recognition@^7
           npx cap init "אנגלית יומי" com.instinctapps.dailyenglish --web-dir www
           python3 - <<'PY'
           import json
@@ -52,7 +166,9 @@ jobs:
         working-directory: /tmp/proj/android
         run: ./gradlew assembleDebug --no-daemon
       - name: Collect APK
-        run: cp /tmp/proj/android/app/build/outputs/apk/debug/app-debug.apk daily-english.apk
+        run: |
+          cp /tmp/proj/android/app/build/outputs/apk/debug/app-debug.apk daily-english.apk
+          ls -la daily-english.apk
       - uses: actions/upload-artifact@v4
         with:
           name: daily-english-apk
@@ -62,4 +178,42 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           gh release delete apk-latest --yes --cleanup-tag || true
-          gh release create apk-latest daily-english.apk --title "Android APK v1.1 (test build)" --notes "Debug-signed test build for sideloading."
+          gh release create apk-latest daily-english.apk --title "Android APK v1.2 (test build)" --notes "Debug-signed test build for sideloading. v1.2: bundled neural voice (offline), native speech recognition, entry screen with Google/email sign-in."
+  emulator:
+    needs: build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: daily-english-apk
+      - name: Enable KVM
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+      - name: Run app in emulator and capture screenshots
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 34
+          arch: x86_64
+          force-avd-creation: false
+          emulator-options: -no-snapshot-save -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim
+          disable-animations: true
+          script: |
+            adb install -r daily-english.apk
+            adb shell monkey -p com.instinctapps.dailyenglish -c android.intent.category.LAUNCHER 1
+            sleep 30
+            mkdir -p shots
+            adb shell screencap -p /sdcard/shot1.png
+            adb shell input keyevent KEYCODE_BACK
+            sleep 10
+            adb shell screencap -p /sdcard/shot2.png
+            adb pull /sdcard/shot1.png shots/shot1-entry.png
+            adb pull /sdcard/shot2.png shots/shot2-home.png
+            adb shell pm grant com.instinctapps.dailyenglish android.permission.RECORD_AUDIO || true
+            adb shell pm grant com.instinctapps.dailyenglish android.permission.POST_NOTIFICATIONS || true
+      - uses: actions/upload-artifact@v4
+        with:
+          name: emulator-screenshots
+          path: shots/
