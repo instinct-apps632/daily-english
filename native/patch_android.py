@@ -69,5 +69,9 @@ gp = android + '/app/build.gradle'
 g = open(gp, encoding='utf-8').read()
 g = re.sub(r'versionCode \d+', 'versionCode 2', g)
 g = re.sub(r'versionName "[^"]*"', 'versionName "1.1"', g)
+sig = ("android {\n    signingConfigs {\n        debug {\n            storeFile file('/tmp/de-debug.keystore')\n"
+       "            storePassword 'android'\n            keyAlias 'androiddebugkey'\n            keyPassword 'android'\n        }\n    }\n")
+assert g.count('android {') >= 1, 'android block not found'
+g = g.replace('android {', sig, 1)
 open(gp, 'w', encoding='utf-8').write(g)
 print('android patched')
