@@ -132,7 +132,8 @@ jobs:
         run: |
           npm init -y
           npm i firebase@11 esbuild@0.24
-          npx esbuild "$GITHUB_WORKSPACE/native/auth-src.js" --bundle --minify --format=iife --outfile=www/auth-web.js
+          cp "$GITHUB_WORKSPACE/native/auth-src.js" auth-src.js
+          npx esbuild auth-src.js --bundle --minify --format=iife --outfile=www/auth-web.js
           ls -la www/auth-web.js
       - name: Patch web files
         run: python3 native/patch_web.py /tmp/proj/www
