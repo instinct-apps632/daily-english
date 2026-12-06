@@ -59,7 +59,7 @@ open(sp, 'w', encoding='utf-8').write(x)
 # manifest permissions
 mp = android + '/app/src/main/AndroidManifest.xml'
 m = open(mp, encoding='utf-8').read()
-perms = ['android.permission.INTERNET', 'android.permission.POST_NOTIFICATIONS', 'android.permission.RECEIVE_BOOT_COMPLETED', 'android.permission.VIBRATE']
+perms = ['android.permission.INTERNET', 'android.permission.POST_NOTIFICATIONS', 'android.permission.RECEIVE_BOOT_COMPLETED', 'android.permission.VIBRATE', 'android.permission.RECORD_AUDIO', 'android.permission.MODIFY_AUDIO_SETTINGS']
 add = ''.join('    <uses-permission android:name="%s" />\n' % p for p in perms if p not in m)
 m = m.replace('<application', add + '    <application', 1)
 open(mp, 'w', encoding='utf-8').write(m)
@@ -67,8 +67,8 @@ open(mp, 'w', encoding='utf-8').write(m)
 # version
 gp = android + '/app/build.gradle'
 g = open(gp, encoding='utf-8').read()
-g = re.sub(r'versionCode \d+', 'versionCode 2', g)
-g = re.sub(r'versionName "[^"]*"', 'versionName "1.1"', g)
+g = re.sub(r'versionCode \d+', 'versionCode 3', g)
+g = re.sub(r'versionName "[^"]*"', 'versionName "1.2"', g)
 sig = ("android {\n    signingConfigs {\n        debug {\n            storeFile file('/tmp/de-debug.keystore')\n"
        "            storePassword 'android'\n            keyAlias 'androiddebugkey'\n            keyPassword 'android'\n        }\n    }\n")
 assert g.count('android {') >= 1, 'android block not found'
