@@ -9,6 +9,7 @@
     try { return (C.Plugins && C.Plugins[n]) || C.registerPlugin(n); } catch (e) { return null; }
   }
   var LN = plug('LocalNotifications'), App = plug('App'), SB = plug('StatusBar'), FA = plug('FirebaseAuthentication');
+  var TTS = plug('TextToSpeech'), SR = plug('SpeechRecognition');
 
   /* ---- Google sign-in (native), used by the patched web code ---- */
   window.__deGoogleCred = async function () {
@@ -18,8 +19,219 @@
     return { id: c.idToken, ac: c.accessToken || undefined };
   };
 
+  /* ================= speech: bundled neural audio + native TTS ================= */
+  function norm(t) { return String(t == null ? '' : t).trim().toLowerCase().replace(/\s+/g, ' '); }
+  function aliasOf(t) { var x = String(t).replace(/[.!?]+\s*$/, '').trim(); return norm(x); }
+
+  var NEURAL = { voiceURI: 'de-neural', name: 'Daily English Neural (offline)', lang: 'en-US', localService: true, default: true };
+  var DEVICE = { voiceURI: 'de-device', name: 'Device speech (Android)', lang: 'en-US', localService: true, default: false };
+  var VOICES = [NEURAL, DEVICE];
+
+  var audioIndex = null, audioReady = false;
+  fetch('audio/index.json').then(function (r) { return r.ok ? r.json() : {}; }).then(function (j) {
+    audioIndex = j || {}; audioReady = true;
+  }).catch(function () { audioIndex = {}; audioReady = true; });
+
+  var q = [], speaking = false, paused = false, cur = null; // cur: {audio, utt, kind}
+  var GEN = 0;
+
+  function fire(u, f, ev) { try { if (u && typeof u[f] === 'function') u[f](ev || { target: u }); } catch (e) {} }
+
+  function next() {
+    if (speaking || !q.length) return;
+    var u = q.shift();
+    var myGen = GEN;
+    speaking = true; paused = false;
+    var useNeural = !(u.voice && u.voice.voiceURI === 'de-device');
+    var k = norm(u.text), fn = null;
+    if (useNeural && audioIndex) fn = audioIndex[k] || audioIndex[aliasOf(u.text)] || null;
+    if (fn) {
+      var a = new Audio('audio/' + fn);
+      cur = { audio: a, utt: u, kind: 'audio' };
+      a.onended = function () { if (cur && cur.audio === a) finish(u, a, true); };
+      a.onerror = function () { if (cur && cur.audio === a) { cur = null; speaking = false; speakNative(u, myGen); } };
+      var rate = (typeof u.rate === 'number' && u.rate > 0) ? u.rate : 1;
+      try { a.playbackRate = Math.min(2, Math.max(0.5, rate)); } catch (e) {}
+      var pr = a.play();
+      if (pr && pr.catch) pr.catch(function () { if (cur && cur.audio === a) { cur = null; speaking = false; speakNative(u, myGen); } });
+      setTimeout(function () { if (cur && cur.audio === a && myGen === GEN) fire(u, 'onstart'); }, 0);
+    } else {
+      speakNative(u, myGen);
+    }
+  }
+  function finish(u, a, ok) {
+    cur = null; speaking = false;
+    if (ok) fire(u, 'onend'); else fire(u, 'onerror', { error: 'audio-failed', target: u });
+    setTimeout(next, 0);
+  }
+  function speakNative(u, myGen) {
+    speaking = true;
+    cur = { audio: null, utt: u, kind: 'tts' };
+    var rate = (typeof u.rate === 'number' && u.rate > 0) ? u.rate : 1;
+    setTimeout(function () { if (cur && cur.utt === u && myGen === GEN) fire(u, 'onstart'); }, 0);
+    if (!TTS) { speaking = false; cur = null; fire(u, 'onerror', { error: 'not-supported', target: u }); setTimeout(next, 0); return; }
+    TTS.speak({ text: String(u.text), lang: 'en-US', rate: rate, pitch: 1.0, volume: 1.0, category: 'ambient' })
+      .then(function () { if (cur && cur.utt === u && myGen === GEN) finish(u, null, true); })
+      .catch(function (e) { if (cur && cur.utt === u && myGen === GEN) { cur = null; speaking = false; fire(u, 'onerror', { error: 'synthesis-failed', target: u }); setTimeout(next, 0); } });
+  }
+
+  var synth = {
+    getVoices: function () { return VOICES.slice(); },
+    speak: function (u) { if (!u || !u.text) { fire(u, 'onerror', { error: 'not-supported', target: u }); return; } q.push(u); setTimeout(next, 0); },
+    cancel: function () {
+      GEN++; q = [];
+      var c = cur; cur = null; speaking = false; paused = false;
+      if (c) {
+        if (c.audio) { try { c.audio.onended = null; c.audio.onerror = null; c.audio.pause(); } catch (e) {} }
+        else if (TTS) { try { TTS.stop(); } catch (e) {} }
+        fire(c.utt, 'onerror', { error: 'interrupted', target: c.utt });
+      }
+    },
+    pause: function () { if (cur && cur.audio) { try { cur.audio.pause(); paused = true; } catch (e) {} } },
+    resume: function () { if (cur && cur.audio && paused) { try { cur.audio.play(); paused = false; } catch (e) {} } },
+    onvoiceschanged: null
+  };
+  Object.defineProperty(synth, 'speaking', { get: function () { return speaking; } });
+  Object.defineProperty(synth, 'pending', { get: function () { return q.length > 0; } });
+  Object.defineProperty(synth, 'paused', { get: function () { return paused; } });
+  try { window.speechSynthesis = synth; } catch (e) { try { Object.defineProperty(window, 'speechSynthesis', { value: synth }); } catch (e2) {} }
+
+  /* ================= speech recognition (native) ================= */
+  if (SR) {
+    var DeSR = function () {
+      this.lang = 'en-US'; this.interimResults = false; this.maxAlternatives = 1;
+      this.onresult = null; this.onerror = null; this.onend = null; this.onstart = null;
+      this._last = null; this._done = false; this._listeners = [];
+    };
+    DeSR.prototype._listen = function () {
+      var self = this;
+      try {
+        SR.addListener('partialResults', function (d) { if (d && d.matches && d.matches.length) self._last = d.matches; }).then(function (h) { self._listeners.push(h); });
+        SR.addListener('listeningState', function (d) { if (d && d.status === 'stopped') self._final(); }).then(function (h) { self._listeners.push(h); });
+      } catch (e) {}
+    };
+    DeSR.prototype._unlisten = function () { this._listeners.forEach(function (h) { try { h.remove(); } catch (e) {} }); this._listeners = []; };
+    DeSR.prototype._final = function (err) {
+      if (this._done) return; this._done = true;
+      this._unlisten();
+      var self = this;
+      setTimeout(function () {
+        if (err) { if (self.onerror) self.onerror({ error: err }); }
+        else if (self._last && self._last.length) {
+          var alts = self._last.slice(0, self.maxAlternatives || 3).map(function (t, i) { return { transcript: t, confidence: i === 0 ? 0.9 : 0.5 }; });
+          alts.isFinal = true;
+          if (self.onresult) self.onresult({ resultIndex: 0, results: [alts] });
+        } else if (self.onerror) self.onerror({ error: 'no-speech' });
+        if (self.onend) self.onend();
+      }, 0);
+    };
+    DeSR.prototype.start = function () {
+      var self = this;
+      this._done = false; this._last = null;
+      SR.requestPermissions().then(function (p) {
+        if (p && p.speechRecognition && p.speechRecognition !== 'granted') { self._final('not-allowed'); return; }
+        self._listen();
+        if (self.onstart) setTimeout(function () { self.onstart(); }, 0);
+        SR.start({ language: self.lang || 'en-US', maxResults: Math.max(1, self.maxAlternatives || 3), partialResults: true, popup: false })
+          .then(function (r) { if (r && r.matches && r.matches.length) self._last = self._last || r.matches; self._final(); })
+          .catch(function (e) { self._final(e && /match|speech/i.test(String(e && e.message || e)) ? 'no-speech' : 'audio-capture'); });
+      }).catch(function () { self._final('not-allowed'); });
+    };
+    DeSR.prototype.stop = function () { var self = this; try { SR.stop().then(function () { self._final(); }).catch(function () { self._final(); }); } catch (e) { self._final(); } };
+    DeSR.prototype.abort = function () { this._last = null; try { SR.stop().catch(function () {}); } catch (e) {} this._final('aborted'); };
+    window.SpeechRecognition = DeSR;
+    window.webkitSpeechRecognition = DeSR;
+  }
+
   /* ---- status bar ---- */
   try { if (SB) { SB.setStyle({ style: 'DARK' }); SB.setBackgroundColor({ color: '#0f1420' }); } } catch (e) {}
+
+  /* ================= entry screen (sign in) ================= */
+  var entryEl = null;
+  function hideEntry() { if (entryEl) { entryEl.remove(); entryEl = null; } }
+  function authErr(code) {
+    var m = {
+      'auth/invalid-email': 'כתובת האימייל לא תקינה.',
+      'auth/user-disabled': 'החשבון הזה הושבת.',
+      'auth/user-not-found': 'לא נמצא חשבון עם האימייל הזה. אפשר להירשם למטה.',
+      'auth/wrong-password': 'הסיסמה לא נכונה.',
+      'auth/invalid-credential': 'האימייל או הסיסמה לא נכונים.',
+      'auth/email-already-in-use': 'כבר יש חשבון עם האימייל הזה. אפשר להיכנס.',
+      'auth/weak-password': 'הסיסמה קצרה מדי. צריך לפחות 6 תווים.',
+      'auth/too-many-requests': 'יותר מדי ניסיונות. נסו שוב בעוד כמה דקות.',
+      'auth/network-request-failed': 'אין חיבור לאינטרנט כרגע.',
+      'auth/operation-not-allowed': 'כניסה באימייל עוד לא מופעלת. כרגע אפשר עם Google.'
+    };
+    return m[code] || 'משהו לא עבד. נסו שוב.';
+  }
+  function showEntry() {
+    if (entryEl || sessionStorage.getItem('de.entry.guest')) return;
+    var A = window.__deAuth;
+    if (!A || !A.auth) return;
+    var back = document.createElement('div'); back.className = 'de-entry';
+    var d = document.createElement('div'); d.className = 'de-entry-card';
+    d.setAttribute('role', 'dialog'); d.setAttribute('aria-modal', 'true'); d.setAttribute('aria-labelledby', 'de-en-t');
+    d.innerHTML =
+      '<img class="de-entry-logo" src="7-icon-512.png" alt="">' +
+      '<h1 id="de-en-t">אנגלית יומי</h1>' +
+      '<p class="de-entry-sub">כדי לשמור את ההתקדמות שלך בענן ולסנכרן בין מכשירים, כדאי להיכנס. אפשר גם להמשיך בלי חשבון.</p>' +
+      '<button type="button" class="de-entry-google" id="de-en-google">כניסה עם Google</button>' +
+      '<div class="de-entry-or" role="separator">או עם אימייל</div>' +
+      '<label class="de-entry-lb" for="de-en-email">אימייל</label>' +
+      '<input id="de-en-email" type="email" inputmode="email" autocomplete="email" dir="ltr">' +
+      '<label class="de-entry-lb" for="de-en-pass">סיסמה</label>' +
+      '<input id="de-en-pass" type="password" autocomplete="current-password" dir="ltr">' +
+      '<button type="button" class="de-entry-primary" id="de-en-signin">כניסה</button>' +
+      '<div class="de-entry-row">' +
+      '<button type="button" class="de-entry-link" id="de-en-signup">יצירת חשבון חדש</button>' +
+      '<button type="button" class="de-entry-link" id="de-en-reset">שכחתי את הסיסמה</button>' +
+      '</div>' +
+      '<p class="de-entry-msg" role="status" aria-live="polite" id="de-en-msg"></p>' +
+      '<button type="button" class="de-entry-guest" id="de-en-guest">המשך בלי חשבון</button>';
+    back.appendChild(d); document.body.appendChild(back); entryEl = back;
+    var msg = d.querySelector('#de-en-msg');
+    var busy = false;
+    function ok() { sessionStorage.removeItem('de.entry.guest'); hideEntry(); }
+    function fail(e) { busy = false; msg.textContent = authErr(e && e.code); }
+    function em() { return d.querySelector('#de-en-email').value.trim(); }
+    function pw() { return d.querySelector('#de-en-pass').value; }
+    d.querySelector('#de-en-google').onclick = function () {
+      if (busy) return; busy = true; msg.textContent = 'רגע...';
+      window.__deGoogleCred().then(function (c) {
+        return A.signInWithCredential(A.auth, A.GoogleAuthProvider.credential(c.id, c.ac));
+      }).then(ok).catch(function (e) { fail(e); });
+    };
+    d.querySelector('#de-en-signin').onclick = function () {
+      if (busy) return;
+      if (!em() || !pw()) { msg.textContent = 'כותבים אימייל וסיסמה.'; return; }
+      busy = true; msg.textContent = 'רגע...';
+      A.signInWithEmailAndPassword(A.auth, em(), pw()).then(ok).catch(fail);
+    };
+    d.querySelector('#de-en-signup').onclick = function () {
+      if (busy) return;
+      if (!em() || !pw()) { msg.textContent = 'כותבים אימייל וסיסמה, ואז יוצרים חשבון.'; return; }
+      busy = true; msg.textContent = 'רגע...';
+      A.createUserWithEmailAndPassword(A.auth, em(), pw()).then(ok).catch(fail);
+    };
+    d.querySelector('#de-en-reset').onclick = function () {
+      if (busy) return;
+      if (!em()) { msg.textContent = 'כותבים קודם את האימייל.'; return; }
+      busy = true; msg.textContent = 'רגע...';
+      A.sendPasswordResetEmail(A.auth, em()).then(function () { busy = false; msg.textContent = 'נשלח אימייל לאיפוס סיסמה.'; }).catch(fail);
+    };
+    d.querySelector('#de-en-guest').onclick = function () { sessionStorage.setItem('de.entry.guest', '1'); hideEntry(); };
+    setTimeout(function () { d.querySelector('#de-en-google').focus(); }, 100);
+  }
+  function maybeEntry() {
+    var A = window.__deAuth;
+    if (!A || !A.auth) return;
+    try {
+      A.onAuthStateChanged(A.auth, function (u) {
+        if (u) { hideEntry(); }
+        else if (!sessionStorage.getItem('de.entry.guest')) showEntry();
+      });
+    } catch (e) {}
+  }
 
   /* ---- reminders ---- */
   var KEY = 'de.native.v1';
@@ -109,6 +321,7 @@
   try {
     if (App) App.addListener('backButton', function () {
       if (dlg) { closeDlg(); return; }
+      if (entryEl) { sessionStorage.setItem('de.entry.guest', '1'); hideEntry(); return; }
       var btns = document.querySelectorAll('.app-root button');
       for (var i = 0; i < btns.length; i++) {
         var t = (btns[i].textContent || '').trim();
@@ -149,7 +362,8 @@
   function start() {
     new MutationObserver(later).observe(document.body, { childList: true, subtree: true, characterData: true });
     later();
-    if (!load().asked) setTimeout(openDlg, 2500);
+    maybeEntry();
+    if (!load().asked) setTimeout(function () { if (!entryEl) openDlg(); }, 6000);
     else if (load().on && LN) { LN.checkPermissions().then(function (p) { if (p.display === 'granted') schedule(load().h, load().m); }).catch(function () {}); }
     try { if (C.Plugins && C.Plugins.SplashScreen) C.Plugins.SplashScreen.hide(); } catch (e) {}
   }
