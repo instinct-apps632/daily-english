@@ -46,6 +46,8 @@ jobs:
         run: |
           mkdir -p ~/.android
           base64 -d native/debug.keystore.b64 > ~/.android/debug.keystore
+          cp ~/.android/debug.keystore /tmp/de-debug.keystore
+          keytool -list -keystore /tmp/de-debug.keystore -storepass android | tail -2
       - name: Build debug APK
         working-directory: /tmp/proj/android
         run: ./gradlew assembleDebug --no-daemon
