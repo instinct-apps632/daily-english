@@ -164,6 +164,17 @@
     };
     return m[code] || 'משהו לא עבד. נסו שוב.';
   }
+  function errLine(e) {
+    var code = String((e && (e.code || e.errorCode)) || '').trim();
+    var raw = String((e && e.message) || e || '').trim();
+    var known = authErr(code);
+    var detail = (code || raw || 'unknown').replace(/\s+/g, ' ').slice(0, 90);
+    if (/cancel/i.test(code + raw)) return 'הכניסה עם Google בוטלה.';
+    if (/referer|blocked|API_KEY/i.test(code + raw)) return 'הכניסה נחסמה בהגדרות המפתח של השרת. קוד: ' + detail;
+    if (/no.?credential|NoCredential/i.test(code + raw) && !/auth\//.test(code)) return 'לא נמצא חשבון Google במכשיר. הוסיפו חשבון בהגדרות ונסו שוב. קוד: ' + detail;
+    if (known.indexOf('משהו לא עבד') === 0) return 'הכניסה נכשלה. קוד שגיאה: ' + detail;
+    return known;
+  }
   function showEntry() {
     if (entryEl || sessionStorage.getItem('de.entry.guest')) return;
     var A = window.__deAuth;
@@ -192,7 +203,7 @@
     var msg = d.querySelector('#de-en-msg');
     var busy = false;
     function ok() { sessionStorage.removeItem('de.entry.guest'); hideEntry(); }
-    function fail(e) { busy = false; msg.textContent = authErr(e && e.code); }
+    function fail(e) { busy = false; try { console.error('auth fail', e); } catch (x) {} msg.textContent = errLine(e); }
     function em() { return d.querySelector('#de-en-email').value.trim(); }
     function pw() { return d.querySelector('#de-en-pass').value; }
     d.querySelector('#de-en-google').onclick = function () {
