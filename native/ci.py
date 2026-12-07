@@ -20,7 +20,7 @@ AUDIO_JS = r'''(async()=>{
 '''
 if mode == 'cdp':
     import json, urllib.request, subprocess
-    subprocess.call(['pip', 'install', '-q', 'websocket-client'])
+    subprocess.call([sys.executable, '-m', 'pip', 'install', '-q', '--break-system-packages', 'websocket-client'])
     import websocket
     targets = json.load(urllib.request.urlopen('http://localhost:9222/json'))
     pages = [t for t in targets if t.get('type') == 'page']
