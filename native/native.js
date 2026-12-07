@@ -148,7 +148,11 @@
 
   /* ================= entry screen (sign in) ================= */
   var entryEl = null;
-  function hideEntry() { if (entryEl) { entryEl.remove(); entryEl = null; } }
+  var inerted = [];
+  function lockBg(except) { var kids = document.body.children; for (var i = 0; i < kids.length; i++) { var k = kids[i]; if (k === except || k.tagName === 'SCRIPT' || k.inert) continue; k.inert = true; inerted.push(k); } }
+  function unlockBg() { inerted.forEach(function (k) { try { k.inert = false; } catch (e) {} }); inerted = []; }
+  function focusApp() { setTimeout(function () { var t = document.querySelector('.app-root h1,.app-root h2,.app-root'); if (!t) return; if (!t.hasAttribute('tabindex')) t.setAttribute('tabindex', '-1'); try { t.focus({ preventScroll: true }); } catch (e) {} }, 200); }
+  function hideEntry() { if (entryEl) { entryEl.remove(); entryEl = null; unlockBg(); focusApp(); } }
   function authErr(code) {
     var m = {
       'auth/invalid-email': 'כתובת האימייל לא תקינה.',
@@ -197,9 +201,9 @@
       '<button type="button" class="de-entry-link" id="de-en-signup">יצירת חשבון חדש</button>' +
       '<button type="button" class="de-entry-link" id="de-en-reset">שכחתי את הסיסמה</button>' +
       '</div>' +
-      '<p class="de-entry-msg" role="status" aria-live="polite" id="de-en-msg"></p>' +
+      '<p class="de-entry-msg" role="alert" aria-live="assertive" aria-atomic="true" id="de-en-msg"></p>' +
       '<button type="button" class="de-entry-guest" id="de-en-guest">המשך בלי חשבון</button>';
-    back.appendChild(d); document.body.appendChild(back); entryEl = back;
+    back.appendChild(d); document.body.appendChild(back); entryEl = back; lockBg(back);
     var msg = d.querySelector('#de-en-msg');
     var busy = false;
     function ok() { sessionStorage.removeItem('de.entry.guest'); hideEntry(); }
@@ -231,7 +235,7 @@
       A.sendPasswordResetEmail(A.auth, em()).then(function () { busy = false; msg.textContent = 'נשלח אימייל לאיפוס סיסמה.'; }).catch(fail);
     };
     d.querySelector('#de-en-guest').onclick = function () { sessionStorage.setItem('de.entry.guest', '1'); hideEntry(); };
-    setTimeout(function () { d.querySelector('#de-en-google').focus(); }, 100);
+    var hh1 = d.querySelector('#de-en-t'); hh1.setAttribute('tabindex', '-1'); setTimeout(function () { try { hh1.focus(); } catch (e) {} }, 150);
   }
   function maybeEntry() {
     var A = window.__deAuth;
@@ -275,7 +279,7 @@
   var dlg = null, lastFocus = null;
   function closeDlg() {
     if (!dlg) return;
-    dlg.remove(); dlg = null;
+    dlg.remove(); dlg = null; unlockBg();
     if (lastFocus && lastFocus.focus) lastFocus.focus();
   }
   function openDlg() {
@@ -294,7 +298,7 @@
       '<button type="button" class="de-primary" id="de-on">הפעלת תזכורת</button>' +
       '<button type="button" id="de-off">כיבוי תזכורת</button>' +
       '<button type="button" id="de-close">סגירה</button>';
-    back.appendChild(d); document.body.appendChild(back); dlg = back;
+    back.appendChild(d); document.body.appendChild(back); dlg = back; lockBg(back);
     var msg = d.querySelector('#de-msg');
     d.querySelector('#de-on').onclick = async function () {
       var v = d.querySelector('#de-time').value || '19:00';
@@ -369,8 +373,9 @@
     }
   }
   var timer = null;
-  function later() { clearTimeout(timer); timer = setTimeout(function () { ensureButton(); a11y(); }, 250); }
+  function later() { clearTimeout(timer); timer = setTimeout(function () { ensureButton(); a11y(); if (entryEl) lockBg(entryEl); }, 250); }
   function start() {
+    try { var stl = document.createElement('style'); stl.textContent = '[tabindex="-1"]:focus{outline:none}'; document.head.appendChild(stl); } catch (e) {}
     new MutationObserver(later).observe(document.body, { childList: true, subtree: true, characterData: true });
     later();
     maybeEntry();
