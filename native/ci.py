@@ -20,15 +20,40 @@ AUDIO_JS = r'''(async()=>{
 '''
 if mode == 'cdp':
     import json, urllib.request, subprocess
-    subprocess.call([sys.executable, '-m', 'pip', 'install', '-q', '--break-system-packages', 'websocket-client'])
-    import websocket
+    import socket, base64, os, struct
     targets = json.load(urllib.request.urlopen('http://localhost:9222/json'))
     pages = [t for t in targets if t.get('type') == 'page']
     print('CDP pages', [p.get('url') for p in pages])
-    ws = websocket.create_connection(pages[0]['webSocketDebuggerUrl'], timeout=60)
-    ws.send(json.dumps({'id': 1, 'method': 'Runtime.evaluate', 'params': {'expression': AUDIO_JS, 'awaitPromise': True, 'returnByValue': True, 'userGesture': True}}))
+    u = pages[0]['webSocketDebuggerUrl'].split('://')[1]
+    hp, path = u.split('/', 1)
+    host, port = hp.split(':')
+    sk = socket.create_connection((host, int(port)), timeout=90)
+    key = base64.b64encode(os.urandom(16)).decode()
+    sk.sendall(('GET /%s HTTP/1.1\r\nHost: %s\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: %s\r\nSec-WebSocket-Version: 13\r\nOrigin: http://localhost\r\n\r\n' % (path, hp, key)).encode())
+    buf = b''
+    while b'\r\n\r\n' not in buf:
+        buf += sk.recv(4096)
+    buf = buf.split(b'\r\n\r\n', 1)[1]
+    def rd(n):
+        global buf
+        while len(buf) < n:
+            buf += sk.recv(65536)
+        r, buf = buf[:n], buf[n:]
+        return r
+    def recv():
+        data = b''
+        while True:
+            h = rd(2); fin = h[0] & 128; ln = h[1] & 127
+            if ln == 126: ln = struct.unpack('>H', rd(2))[0]
+            elif ln == 127: ln = struct.unpack('>Q', rd(8))[0]
+            data += rd(ln)
+            if fin: return data.decode('utf8', 'replace')
+    msg = json.dumps({'id': 1, 'method': 'Runtime.evaluate', 'params': {'expression': AUDIO_JS, 'awaitPromise': True, 'returnByValue': True, 'userGesture': True}}).encode()
+    mk = os.urandom(4); ln = len(msg)
+    hd = bytes([129]) + (bytes([128 | ln]) if ln < 126 else bytes([128 | 126]) + struct.pack('>H', ln) if ln < 65536 else bytes([128 | 127]) + struct.pack('>Q', ln))
+    sk.sendall(hd + mk + bytes(c ^ mk[i % 4] for i, c in enumerate(msg)))
     while True:
-        m = json.loads(ws.recv())
+        m = json.loads(recv())
         if m.get('id') == 1:
             print('AUDIO-TEST', json.dumps(m.get('result'), ensure_ascii=False)[:2500])
             break
