@@ -213,6 +213,8 @@ jobs:
             adb shell monkey -p com.instinctapps.dailyenglish -c android.intent.category.LAUNCHER 1
             sleep 30
             mkdir -p shots
+            adb shell uiautomator dump /sdcard/warm.xml || true
+            sleep 5
             adb shell uiautomator dump /sdcard/ui1.xml || true
             adb pull /sdcard/ui1.xml shots/ui1.xml || true
             echo ===ENTRY-SCREEN-TREE
