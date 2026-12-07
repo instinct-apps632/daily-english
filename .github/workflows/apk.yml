@@ -208,17 +208,51 @@ jobs:
           disable-animations: true
           script: |
             adb install -r daily-english.apk
+            adb shell pm grant com.instinctapps.dailyenglish android.permission.RECORD_AUDIO || true
+            adb shell pm grant com.instinctapps.dailyenglish android.permission.POST_NOTIFICATIONS || true
             adb shell monkey -p com.instinctapps.dailyenglish -c android.intent.category.LAUNCHER 1
             sleep 30
             mkdir -p shots
+            adb shell uiautomator dump /sdcard/ui1.xml || true
+            adb pull /sdcard/ui1.xml shots/ui1.xml || true
+            echo ===ENTRY-SCREEN-TREE
+            python3 native/ci.py show shots/ui1.xml
             adb shell screencap -p /sdcard/shot1.png
+            adb forward tcp:9222 localabstract:webview_devtools_remote_$(adb shell pidof com.instinctapps.dailyenglish | tr -d '\r')
+            echo ===AUDIO-TEST
+            python3 native/ci.py cdp x || true
+            adb shell input tap $(python3 native/ci.py edit shots/ui1.xml 0)
+            adb shell input text nobody-test@example.com
+            adb shell input keyevent 61
+            adb shell input text wrongpass123
+            adb shell input keyevent 61
+            adb shell input keyevent 66
+            sleep 10
+            adb shell uiautomator dump /sdcard/ui2.xml || true
+            adb pull /sdcard/ui2.xml shots/ui2.xml || true
+            echo ===AFTER-EMAIL-SIGNIN-WITH-FAKE-ACCOUNT
+            python3 native/ci.py show shots/ui2.xml
+            adb shell screencap -p /sdcard/shot2.png
+            adb shell input tap $(python3 native/ci.py tap shots/ui2.xml 'כניסה עם Google')
+            sleep 10
+            adb shell uiautomator dump /sdcard/ui3.xml || true
+            adb pull /sdcard/ui3.xml shots/ui3.xml || true
+            echo ===AFTER-GOOGLE-TAP
+            python3 native/ci.py show shots/ui3.xml
+            adb shell screencap -p /sdcard/shot3.png
+            adb shell input keyevent KEYCODE_BACK
+            sleep 5
             adb shell input keyevent KEYCODE_BACK
             sleep 10
-            adb shell screencap -p /sdcard/shot2.png
-            adb pull /sdcard/shot1.png shots/shot1-entry.png
-            adb pull /sdcard/shot2.png shots/shot2-home.png
-            adb shell pm grant com.instinctapps.dailyenglish android.permission.RECORD_AUDIO || true
-            adb shell pm grant com.instinctapps.dailyenglish android.permission.POST_NOTIFICATIONS || true
+            adb shell uiautomator dump /sdcard/ui4.xml || true
+            adb pull /sdcard/ui4.xml shots/ui4.xml || true
+            echo ===HOME-OR-GUEST-SCREEN
+            python3 native/ci.py show shots/ui4.xml
+            adb shell screencap -p /sdcard/shot4.png
+            adb pull /sdcard/shot1.png shots/shot1-entry.png || true
+            adb pull /sdcard/shot2.png shots/shot2-email.png || true
+            adb pull /sdcard/shot3.png shots/shot3-google.png || true
+            adb pull /sdcard/shot4.png shots/shot4-home.png || true
       - uses: actions/upload-artifact@v4
         with:
           name: emulator-screenshots
