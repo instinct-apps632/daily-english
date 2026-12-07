@@ -29,15 +29,22 @@ if mode == 'cdp':
     host, port = hp.split(':')
     sk = socket.create_connection((host, int(port)), timeout=90)
     key = base64.b64encode(os.urandom(16)).decode()
-    sk.sendall(('GET /%s HTTP/1.1\r\nHost: %s\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: %s\r\nSec-WebSocket-Version: 13\r\nOrigin: http://localhost\r\n\r\n' % (path, hp, key)).encode())
+    sk.sendall(('GET /%s HTTP/1.1\r\nHost: %s\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: %s\r\nSec-WebSocket-Version: 13\r\n\r\n' % (path, hp, key)).encode())
     buf = b''
     while b'\r\n\r\n' not in buf:
-        buf += sk.recv(4096)
+        c = sk.recv(4096)
+        if not c:
+            print('WS-HANDSHAKE-CLOSED', repr(buf[:200])); sys.exit(0)
+        buf += c
+    print('WS-HANDSHAKE', buf.split(b'\r\n')[0])
     buf = buf.split(b'\r\n\r\n', 1)[1]
     def rd(n):
         global buf
         while len(buf) < n:
-            buf += sk.recv(65536)
+            c = sk.recv(65536)
+            if not c:
+                print('WS-CLOSED'); sys.exit(0)
+            buf += c
         r, buf = buf[:n], buf[n:]
         return r
     def recv():
