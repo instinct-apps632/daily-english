@@ -95,6 +95,14 @@
   Object.defineProperty(synth, 'pending', { get: function () { return q.length > 0; } });
   Object.defineProperty(synth, 'paused', { get: function () { return paused; } });
   try { window.speechSynthesis = synth; } catch (e) { try { Object.defineProperty(window, 'speechSynthesis', { value: synth }); } catch (e2) {} }
+  /* Android WebView has no Web Speech API, so the app's `new SpeechSynthesisUtterance(...)` threw and nothing was ever spoken */
+  if (typeof window.SpeechSynthesisUtterance === 'undefined') {
+    window.SpeechSynthesisUtterance = function (text) {
+      this.text = (text === undefined || text === null) ? '' : String(text);
+      this.lang = ''; this.volume = 1; this.rate = 1; this.pitch = 1; this.voice = null;
+      this.onstart = null; this.onend = null; this.onerror = null; this.onboundary = null; this.onpause = null; this.onresume = null;
+    };
+  }
 
   /* ================= speech recognition (native) ================= */
   if (SR) {
